@@ -1,0 +1,214 @@
+// =====================================================
+// Esquema de base de datos CanchaYa
+// Basado en el SRS - SportField S.A.S. (2026)
+// Cobertura: FRQ-01..FRQ-10, BR-01..BR-06, NFR-03
+// =====================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// -----------------------------------------------------
+// Enums
+// -----------------------------------------------------
+
+enum Rol {
+  USUARIO
+  ADMINISTRADOR
+}
+
+enum Deporte {
+  FUTBOL
+  BALONCESTO
+  TENIS
+  VOLEIBOL
+}
+
+enum EstadoCancha {
+  HABILITADA
+  DESHABILITADA
+}
+
+enum EstadoReserva {
+  CONFIRMADA
+  CANCELADA
+  COMPLETADA
+  PENDIENTE_PAGO
+}
+
+enum EstadoPago {
+  PENDIENTE
+  APROBADO
+  RECHAZADO
+  REEMBOLSADO
+}
+
+enum MetodoPago {
+  TARJETA_CREDITO
+  TARJETA_DEBITO
+  PSE
+}
+
+enum TipoNotificacion {
+  CONFIRMACION_RESERVA
+  RECORDATORIO
+  CANCELACION
+  CORREO_CONFIRMACION_REGISTRO
+  ALERTA_BLOQUEO
+}
+
+// -----------------------------------------------------
+// Usuarios — UC-01, UC-02 (FRQ-01, FRQ-02)
+// -----------------------------------------------------
+
+model Usuario {
+  id              String   @id @default(cuid())
+  nombre          String
+  correo          String   @unique
+  telefono        String
+  passwordHash    String
+  rol             Rol      @default(USUARIO)
+  activo          Boolean  @default(true)
+  correoVerificado Boolean @default(false)
+
+  // UC-02 FE1: bloqueo tras 5 intentos
+  intentosFallidos Int      @default(0)
+  bloqueadoHasta   DateTime?
+
+  createdAt DateTime @updatedAt @default(now())
+  updatedAt DateTime @updatedAt
+
+  reservas      Reserva[]
+  notificaciones Notificacion[]
+
+  @@index([correo])
+  @@map("usuarios")
+}
+
+// -----------------------------------------------------
+// Canchas — UC-06 (FRQ-08)
+// -----------------------------------------------------
+
+model Cancha {
+  id          String       @id @default(cuid())
+  nombre      String       @unique
+  deporte     Deporte
+  capacidad   Int
+  tarifaHora  Decimal      @db.Decimal(10, 2)
+  descripcion String?
+  fotoUrl     String?
+  estado      EstadoCancha @default(HABILITADA)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  horarios Horario[]
+  reservas Reserva[]
+
+  @@index([deporte, estado])
+  @@map("canchas")
+}
+
+// -----------------------------------------------------
+// Horarios y tarifas por cancha — FRQ-09
+// Permite definir franjas operativas y tarifas
+// diferenciadas por día/hora
+// -----------------------------------------------------
+
+model Horario {
+  id        String  @id @default(cuid())
+  canchaId  String
+  diaSemana Int     // 0=Domingo .. 6=Sábado
+  horaInicio Int    // 6..22 (BR-05)
+  horaFin    Int    // 7..23
+  tarifa    Decimal @db.Decimal(10, 2)
+  activo    Boolean @default(true)
+
+  cancha Cancha @relation(fields: [canchaId], references: [id], onDelete: Cascade)
+
+  @@unique([canchaId, diaSemana, horaInicio])
+  @@map("horarios")
+}
+
+// -----------------------------------------------------
+// Reservas — UC-04, UC-05 (FRQ-04, FRQ-06)
+// BR-03: máximo 3 activas por usuario
+// BR-06: cada franja dura 1 hora
+// -----------------------------------------------------
+
+model Reserva {
+  id        String        @id @default(cuid())
+  codigo    String        @unique         // Código legible: CY-XXXXXX
+  usuarioId String
+  canchaId  String
+  fecha     DateTime      @db.Date
+  horaInicio Int          // hora exacta (6..22)
+  horaFin    Int
+  tarifa    Decimal       @db.Decimal(10, 2)
+  estado    EstadoReserva @default(PENDIENTE_PAGO)
+
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  canceladaEn DateTime?
+
+  usuario      Usuario        @relation(fields: [usuarioId], references: [id])
+  cancha       Cancha         @relation(fields: [canchaId], references: [id])
+  pagos        Pago[]
+  notificaciones Notificacion[]
+
+  // Una cancha solo puede tener una reserva activa por slot (concurrencia)
+  @@unique([canchaId, fecha, horaInicio])
+  @@index([usuarioId, estado])
+  @@index([fecha])
+  @@map("reservas")
+}
+
+// -----------------------------------------------------
+// Pagos — UC-04 (FRQ-05)
+// -----------------------------------------------------
+
+model Pago {
+  id              String     @id @default(cuid())
+  reservaId       String
+  monto           Decimal    @db.Decimal(10, 2)
+  metodo          MetodoPago
+  estado          EstadoPago @default(PENDIENTE)
+  referenciaExterna String?  // ID transacción de la pasarela
+  procesadoEn     DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  reserva Reserva @relation(fields: [reservaId], references: [id], onDelete: Cascade)
+
+  @@index([estado])
+  @@map("pagos")
+}
+
+// -----------------------------------------------------
+// Notificaciones — FRQ-07 (UC-04, UC-05, UC-01, UC-02)
+// -----------------------------------------------------
+
+model Notificacion {
+  id        String           @id @default(cuid())
+  usuarioId String
+  reservaId String?
+  tipo      TipoNotificacion
+  asunto    String
+  mensaje   String
+  enviada   Boolean          @default(false)
+  enviadaEn DateTime?
+
+  createdAt DateTime @default(now())
+
+  usuario Usuario  @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  reserva Reserva? @relation(fields: [reservaId], references: [id], onDelete: SetNull)
+
+  @@index([usuarioId, enviada])
+  @@map("notificaciones")
+}
